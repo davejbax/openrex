@@ -1,0 +1,12 @@
+[package]
+name = "ghostty-vt-sys"
+description = "Raw FFI bindings to libghostty-vt, Ghostty's terminal emulation library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+links = "ghostty-vt"
+build = "build.rs"
+
+[dependencies]

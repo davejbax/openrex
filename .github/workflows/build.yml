@@ -1,0 +1,203 @@
+# Builds and tests OpenRex. Called by ci.yml (every push and pull request)
+# and release.yml (tags).
+#
+# Windows binaries are cross-compiled on Linux with Zig as the linker
+# (cargo-zigbuild), the same way they're built locally, then the test
+# binaries run on a real Windows runner. The Android APK is built on Linux
+# with the NDK.
+name: Build
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: 0.17.1
+  GHOSTTY_REF: vt-1.0.2
+  WINDOWS_TARGET: x86_64-pc-windows-gnu
+  LINUX_TARGET: x86_64-unknown-linux-gnu
+  ANDROID_NDK_VERSION: r29
+
+jobs:
+  build:
+    name: Build (Linux host, Linux + Windows targets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.WINDOWS_TARGET }}
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      # Building libghostty-vt takes a while; it only changes with the
+      # pinned Ghostty version or the build script.
+      - name: Cache libghostty-vt
+        id: libghostty-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/libghostty-vt
+          key: libghostty-${{ env.GHOSTTY_REF }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('scripts/build-libghostty.sh') }}
+
+      - name: Build libghostty-vt
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
+        run: |
+          scripts/build-libghostty.sh "$LINUX_TARGET"
+          scripts/build-libghostty.sh "$WINDOWS_TARGET"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test (Linux)
+        run: cargo test --workspace --locked
+
+      - name: Build openrex (Linux)
+        run: cargo build --release --locked -p openrex
+
+      - name: Build openrex.exe (Windows)
+        run: cargo zigbuild --release --locked --target "$WINDOWS_TARGET" -p openrex
+
+      - name: Build Windows test binaries
+        run: |
+          cargo zigbuild --tests --locked --workspace --target "$WINDOWS_TARGET" \
+            --message-format=json > build.json
+          mkdir -p windows-tests
+          jq -rR 'fromjson? | select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' \
+            build.json | while read -r exe; do cp "$exe" windows-tests/; done
+          ls -l windows-tests
+
+      - name: Package
+        run: |
+          mkdir -p dist/openrex-windows-x86_64 dist/openrex-linux-x86_64
+          for d in dist/openrex-windows-x86_64 dist/openrex-linux-x86_64; do
+            cp README.md LICENSE-MIT LICENSE-APACHE "$d"/
+            cp crates/openrex/assets/fonts/OFL.txt "$d"/FONT-LICENSE-OFL.txt
+          done
+          cp "target/$WINDOWS_TARGET/release/openrex.exe" dist/openrex-windows-x86_64/
+          cp target/release/openrex dist/openrex-linux-x86_64/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openrex-windows-x86_64
+          path: dist/openrex-windows-x86_64
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openrex-linux-x86_64
+          path: dist/openrex-linux-x86_64
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-tests
+          path: windows-tests
+          retention-days: 3
+          if-no-files-found: error
+
+  android:
+    name: Build (Android APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Ghostty's Android build pins its NDK; use the same one for Rust.
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.ANDROID_NDK_VERSION }}
+          add-to-path: false
+
+      - name: Cache libghostty-vt
+        id: libghostty-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/libghostty-vt
+          key: libghostty-android-${{ env.GHOSTTY_REF }}-zig${{ env.ZIG_VERSION }}-ndk${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('scripts/build-libghostty.sh') }}
+
+      - name: Build libghostty-vt
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          scripts/build-libghostty.sh aarch64-linux-android
+          scripts/build-libghostty.sh x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: Build the APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          scripts/build-android.sh release
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/openrex-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openrex-android
+          path: dist/openrex-android.apk
+          if-no-files-found: error
+
+  windows-test:
+    name: Test on Windows
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-tests
+          path: windows-tests
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: openrex-windows-x86_64
+          path: openrex
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($t in Get-ChildItem windows-tests -Filter *.exe) {
+            Write-Host "::group::$($t.Name)"
+            & $t.FullName
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { $failed += $t.Name }
+          }
+          if ($failed) { throw "failed: $($failed -join ', ')" }
+
+      # A GUI-subsystem exe has no console, so check the exit code only.
+      - name: Smoke test openrex.exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath openrex\openrex.exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "openrex.exe --version exited with $($p.ExitCode)" }

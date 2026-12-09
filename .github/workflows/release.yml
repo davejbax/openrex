@@ -1,0 +1,48 @@
+# Push a tag such as v0.1.0 to build OpenRex and publish a GitHub release
+# with the Windows and Linux binaries and the Android APK attached.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: openrex-*
+          path: dist
+
+      - name: Archive
+        working-directory: dist
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          (cd openrex-windows-x86_64 && zip -9 -r "../openrex-${tag}-windows-x86_64.zip" .)
+          chmod +x openrex-linux-x86_64/openrex
+          tar -C openrex-linux-x86_64 -czf "openrex-${tag}-linux-x86_64.tar.gz" .
+          mv openrex-android/openrex-android.apk "openrex-${tag}-android.apk"
+          sha256sum openrex-*.zip openrex-*.tar.gz openrex-*.apk > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "OpenRex $GITHUB_REF_NAME" \
+            --generate-notes \
+            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease) \
+            openrex-*.zip openrex-*.tar.gz openrex-*.apk SHA256SUMS

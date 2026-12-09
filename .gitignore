@@ -1,0 +1,6 @@
+/target
+/third_party/libghostty-vt/*/
+/third_party/ghostty-src/
+!/third_party/libghostty-vt/README.md
+*.png
+!docs/*.png

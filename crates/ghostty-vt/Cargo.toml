@@ -1,0 +1,12 @@
+[package]
+name = "ghostty-vt"
+description = "A small safe wrapper over libghostty-vt: terminals, snapshot decoding, and render state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ghostty-vt-sys = { path = "../ghostty-vt-sys" }
+thiserror.workspace = true

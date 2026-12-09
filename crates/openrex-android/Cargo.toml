@@ -1,0 +1,18 @@
+[package]
+name = "openrex-android"
+description = "OpenRex for Android: the native library the APK loads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "openrex_android"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+openrex = { path = "../openrex" }
+android-activity = { version = "0.6", features = ["native-activity"] }
