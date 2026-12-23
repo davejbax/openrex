@@ -118,6 +118,7 @@ The server pings every 120 s; clients should answer and may ping too.
 | `session.own_block` (`mode: "take"`) | Make our size win |
 | `com.superlogical.terminal.resize` | `args: {columns, rows, cell_width_px, cell_height_px}` |
 | `client.key` | Key presses; the server encodes them for the terminal's modes |
+| `com.superlogical.terminal.write` | `args: {data}`: mouse reports for programs that asked for them |
 | `block.event` | `paste` with `{"text": "..."}` |
 | `session.new_window`, `session.new_split`, `block.close`, `session.focus_*` | Tabs and panes |
 | `data.connect` | One-time ticket for a data stream |
@@ -132,10 +133,25 @@ text the key typed" as empty for Ctrl combinations, so Ctrl+C is
 `{key: "key_c", mods: "ctrl", text: "", unshifted_codepoint: 99}`; testing
 confirms the server then sends the program the control character.
 
-In a full-screen program (no scrollback), OpenRex turns the mouse wheel into
-Up and Down arrow presses through `client.key`, as terminals' "alternate
-scroll" mode does. Rex's docs list `wheel` and `mouse` as `block.event`
-types but don't document their payloads, so OpenRex doesn't send them.
+### Mouse (OpenRex's own design)
+
+Rex's docs list `wheel` and `mouse` as `block.event` types but don't
+document their payloads, so OpenRex doesn't send them. It handles the mouse
+the way a local terminal emulator does, from the terminal state its own
+libghostty-vt copy rebuilds from the stream:
+
+- A program that turned on mouse reporting (DEC modes 1000/1002/1003, in
+  X10, UTF-8, SGR, URxvt, or SGR-pixels format) gets wheel, click, and
+  drag reports, encoded by libghostty-vt's mouse encoder and typed with
+  `com.superlogical.terminal.write`, whose `data` the docs say "can hold
+  escape sequences". Shift+click still selects text, and Shift+wheel still
+  scrolls the scrollback.
+- Otherwise, on the alternate screen with "alternate scroll" (DEC mode
+  1007) on, the wheel sends Up and Down arrows through `client.key`.
+- Otherwise the wheel scrolls the local scrollback.
+
+The server's own terminal never sees these as mouse events, only as typed
+input, which is what a program in a terminal receives either way.
 
 ## Data connections
 

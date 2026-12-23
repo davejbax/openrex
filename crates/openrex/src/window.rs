@@ -371,6 +371,7 @@ impl ApplicationHandler<UiEvent> for App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => ui.set_scale(scale_factor as f32),
             WindowEvent::Focused(f) => ui.on_focus(f),
             WindowEvent::ModifiersChanged(m) => {
+                ui.mods = m.state();
                 self.modifiers = m;
                 return;
             }
@@ -425,7 +426,13 @@ impl ApplicationHandler<UiEvent> for App {
                 match (button, state) {
                     (MouseButton::Left, ElementState::Pressed) => ui.on_click(x, y),
                     (MouseButton::Left, ElementState::Released) => ui.on_mouse_up(x, y),
-                    (MouseButton::Right, ElementState::Pressed) => ui.on_right_click(),
+                    (MouseButton::Right, ElementState::Pressed) => ui.on_right_click(x, y),
+                    (MouseButton::Right, ElementState::Released) => {
+                        ui.on_other_button(ghostty_vt::MouseButton::Right, false, x, y)
+                    }
+                    (MouseButton::Middle, s) => {
+                        ui.on_other_button(ghostty_vt::MouseButton::Middle, s == ElementState::Pressed, x, y)
+                    }
                     _ => return,
                 }
             }

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use ghostty_vt::Rgb;
 use rex_client::{ClientInfo, Connector, Endpoint, SessionView, SplitDirection};
 use tokio::sync::mpsc::UnboundedSender;
+use ghostty_vt::{MouseAction, MouseButton};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
 
 use crate::clipboard::Clipboard;
@@ -288,8 +289,11 @@ struct SessionUi {
     menu_open: bool,
     menu_rects: Vec<(Rect, MenuItem)>,
     pane_switch_rect: Rect,
-    /// Wheel movement not yet sent as whole arrow-key presses.
+    /// Wheel movement not yet used, less than a whole line.
     wheel_rest: f64,
+    /// The pane whose program gets mouse events while a button is held, and
+    /// the button.
+    reporting: Option<(String, ghostty_vt::MouseButton)>,
 }
 
 enum Screen {
@@ -324,6 +328,8 @@ pub struct Ui {
     toast: Option<String>,
     /// For timing clicks (double- and triple-click selection).
     epoch: std::time::Instant,
+    /// Modifier keys held, for mouse events.
+    pub mods: ModifiersState,
 }
 
 fn font_px(points: f32, scale: f32) -> f32 {
@@ -370,6 +376,7 @@ impl Ui {
             pinch: 1.0,
             toast: None,
             epoch: std::time::Instant::now(),
+            mods: ModifiersState::empty(),
         }
     }
 
@@ -467,6 +474,7 @@ impl Ui {
             caches: HashMap::new(),
             selecting: None,
             wheel_rest: 0.0,
+            reporting: None,
             focus_hint: None,
             keybar_rects: Vec::new(),
             menu_open: false,
@@ -929,8 +937,11 @@ impl Ui {
                         s.focus_hint = Some(b.clone());
                         let _ = cmd.send(Command::FocusBlock(b.clone()));
                     }
-                    // Start selecting text.
                     let (b, inner) = (b.clone(), *inner);
+                    if report_mouse(s, &self.fonts, self.mods, x, y, MouseAction::Press, Some(MouseButton::Left)) {
+                        return;
+                    }
+                    // Start selecting text.
                     let time = self.epoch.elapsed().as_nanos() as u64;
                     let point = select_point(&self.fonts, inner, x, y);
                     if let Some(p) = s.panes.get(&b) {
@@ -947,7 +958,11 @@ impl Ui {
     /// The pointer moved. Returns whether that changed anything on screen.
     pub fn on_mouse_move(&mut self, x: f64, y: f64) -> bool {
         let Screen::Session(s) = &mut self.screen else { return false };
-        let Some(b) = &s.selecting else { return false };
+        let Some(b) = &s.selecting else {
+            let button = s.reporting.as_ref().map(|(_, b)| *b);
+            report_mouse(s, &self.fonts, self.mods, x, y, MouseAction::Motion, button);
+            return false;
+        };
         let (Some(p), Some((_, _, inner))) = (s.panes.get(b), s.pane_rects.iter().find(|(id, _, _)| id == b)) else {
             return false;
         };
@@ -963,6 +978,10 @@ impl Ui {
     /// The left button came up.
     pub fn on_mouse_up(&mut self, x: f64, y: f64) {
         let Screen::Session(s) = &mut self.screen else { return };
+        if s.reporting.is_some() {
+            report_mouse(s, &self.fonts, self.mods, x, y, MouseAction::Release, Some(MouseButton::Left));
+            return;
+        }
         let Some(b) = s.selecting.take() else { return };
         let (Some(p), Some((_, _, inner))) = (s.panes.get(&b), s.pane_rects.iter().find(|(id, _, _)| *id == b)) else {
             return;
@@ -975,34 +994,70 @@ impl Ui {
 
     /// Right-click: copy the selection if there is one, otherwise paste (as
     /// in Windows Terminal).
-    pub fn on_right_click(&mut self) {
+    /// A program that asked for mouse events gets the click instead.
+    pub fn on_right_click(&mut self, x: f64, y: f64) {
+        if let Screen::Session(s) = &mut self.screen {
+            if report_mouse(s, &self.fonts, self.mods, x, y, MouseAction::Press, Some(MouseButton::Right)) {
+                return;
+            }
+        }
         if self.in_session() && !self.copy_selection(true) {
             self.paste();
         }
     }
 
+    /// Another button went down or up: report it to a program that asked
+    /// for mouse events.
+    pub fn on_other_button(&mut self, button: MouseButton, pressed: bool, x: f64, y: f64) {
+        let Screen::Session(s) = &mut self.screen else { return };
+        let action = if pressed { MouseAction::Press } else { MouseAction::Release };
+        if pressed || s.reporting.as_ref().is_some_and(|(_, b)| *b == button) {
+            report_mouse(s, &self.fonts, self.mods, x, y, action, Some(button));
+        }
+    }
+
     /// Scroll by `lines` (positive is down) over the point (x, y).
+    ///
+    /// As in other terminals: a program that asked for mouse events gets
+    /// wheel events; on the alternate screen (full-screen programs) the
+    /// wheel sends Up and Down arrows if the program left "alternate scroll"
+    /// on (DEC mode 1007); otherwise it scrolls the scrollback. Shift always
+    /// scrolls the scrollback.
     pub fn on_wheel(&mut self, x: f64, y: f64, lines: f64) {
         let Screen::Session(s) = &mut self.screen else { return };
-        let Some((b, _, _)) = s.pane_rects.iter().rev().find(|(_, r, _)| r.contains(x, y)) else { return };
-        let Some(p) = s.panes.get(b) else { return };
+        let Some((b, _, inner)) = s.pane_rects.iter().rev().find(|(_, r, _)| r.contains(x, y)).cloned() else {
+            return;
+        };
+        let Some(p) = s.panes.get(&b).cloned() else { return };
+        s.wheel_rest += lines;
+        let n = s.wheel_rest.trunc();
+        s.wheel_rest -= n;
+        if n == 0.0 {
+            return;
+        }
+        let count = (n.abs() as usize).min(50);
+        let shift = self.mods.shift_key();
         let mut st = p.lock();
-        // A full-screen program (alternate screen) has no scrollback, so the
-        // wheel sends Up and Down arrow keys to it instead, as terminals'
-        // "alternate scroll" mode does.
-        let alt = st.term.as_ref().is_some_and(|t| t.scrollback_rows() == 0);
-        if alt {
+        let Some(t) = st.term.as_mut() else { return };
+        if t.mouse_tracking() && !shift {
+            let button = if n < 0.0 { MouseButton::WheelUp } else { MouseButton::WheelDown };
+            let one = mouse_bytes(t, &self.fonts, inner, self.mods, x, y, MouseAction::Press, Some(button), false);
             drop(st);
-            s.wheel_rest += lines;
-            let n = s.wheel_rest.trunc();
-            s.wheel_rest -= n;
+            if !one.is_empty() {
+                if let Some(cmd) = &s.cmd {
+                    let data = String::from_utf8_lossy(&one).repeat(count);
+                    let _ = cmd.send(Command::Write { block_id: b, data });
+                }
+            }
+        } else if t.alternate_screen() && t.alternate_scroll() && !shift {
+            drop(st);
             if let Some(cmd) = &s.cmd {
-                for _ in 0..(n.abs() as usize).min(50) {
+                for _ in 0..count {
                     let _ = cmd.send(Command::Key { block_id: b.clone(), key: input::arrow_key(n < 0.0) });
                 }
             }
-        } else if let Some(t) = st.term.as_mut() {
-            let _ = t.scroll(ghostty_vt::Scroll::Delta(lines.round() as isize));
+        } else {
+            let _ = t.scroll(ghostty_vt::Scroll::Delta(n as isize));
         }
     }
 
@@ -1348,6 +1403,76 @@ fn wrap(s: &str, max: usize) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// Encode a mouse event at window point (x, y) for the terminal in `inner`.
+#[allow(clippy::too_many_arguments)]
+fn mouse_bytes(
+    t: &mut ghostty_vt::Terminal,
+    fonts: &Fonts,
+    inner: Rect,
+    mods: ModifiersState,
+    x: f64,
+    y: f64,
+    action: MouseAction,
+    button: Option<MouseButton>,
+    any_button_pressed: bool,
+) -> Vec<u8> {
+    t.encode_mouse(ghostty_vt::MouseReport {
+        action,
+        button,
+        mods: ghostty_vt::MouseMods { shift: mods.shift_key(), ctrl: mods.control_key(), alt: mods.alt_key() },
+        x: (x - inner.x as f64) as f32,
+        y: (y - inner.y as f64) as f32,
+        cell_width: fonts.cell_w,
+        cell_height: fonts.cell_h,
+        any_button_pressed,
+    })
+    .unwrap_or_default()
+}
+
+/// Send a mouse event to the program in the pane under (x, y), or in the
+/// pane that has the pointer while a button is held, if that program asked
+/// for mouse events. Holding Shift keeps clicks for selecting text, as in
+/// other terminals. Returns whether the event went to the program.
+fn report_mouse(
+    s: &mut SessionUi,
+    fonts: &Fonts,
+    mods: ModifiersState,
+    x: f64,
+    y: f64,
+    action: MouseAction,
+    button: Option<MouseButton>,
+) -> bool {
+    let target = match &s.reporting {
+        Some((b, _)) => s.pane_rects.iter().find(|(id, _, _)| id == b),
+        None => s.pane_rects.iter().rev().find(|(_, r, _)| r.contains(x, y)),
+    };
+    let Some((b, _, inner)) = target.cloned() else { return false };
+    let Some(p) = s.panes.get(&b).cloned() else { return false };
+    let mut st = p.lock();
+    let Some(t) = st.term.as_mut() else { return false };
+    if !t.mouse_tracking() || (mods.shift_key() && s.reporting.is_none()) {
+        return false;
+    }
+    let held = match action {
+        MouseAction::Press => true,
+        MouseAction::Release => false,
+        MouseAction::Motion => s.reporting.is_some(),
+    };
+    let bytes = mouse_bytes(t, fonts, inner, mods, x, y, action, button, held);
+    drop(st);
+    match (action, button) {
+        (MouseAction::Press, Some(b2)) => s.reporting = Some((b.clone(), b2)),
+        (MouseAction::Release, _) => s.reporting = None,
+        _ => {}
+    }
+    if !bytes.is_empty() {
+        if let Some(cmd) = &s.cmd {
+            let _ = cmd.send(Command::Write { block_id: b, data: String::from_utf8_lossy(&bytes).into_owned() });
+        }
+    }
+    true
 }
 
 /// The cell under (x, y) in a terminal grid at `inner`, for selection.

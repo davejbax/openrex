@@ -23,6 +23,9 @@ It's written in Rust and also builds and runs on Linux and macOS.
 - Live terminals: full-fidelity output via libghostty-vt, colors, styles,
   wide characters, cursor styles, scrollback (Shift+PageUp/PageDown, mouse
   wheel), Rex themes.
+- Mouse support for programs that ask for it (vim, htop, tmux, less): the
+  wheel, clicks and drags go to the program. Hold Shift to select text or
+  scroll the scrollback instead.
 - Keys go through Rex's `client.key`, so your Rex key bindings and the
   terminal's keyboard modes (including the kitty protocol) work.
 - Tabs (the session's windows) and split layouts, as the server lays them
@@ -65,9 +68,9 @@ Settings are kept in the app's private storage; logs go to logcat
 | Ctrl+Shift+E / Ctrl+Shift+O | Split right / below |
 | Ctrl+Shift+W | Close pane |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp/PageDown | Switch tabs |
-| Drag, double-click, triple-click | Select text, a word, a line |
+| Drag, double-click, triple-click | Select text, a word, a line (add Shift in programs that use the mouse) |
 | Ctrl+C (with a selection), Ctrl+Shift+C | Copy |
-| Right-click | Copy the selection, or paste if there's none |
+| Right-click | Copy the selection, or paste if there's none (Shift+right-click in programs that use the mouse) |
 | Ctrl+V, Ctrl+Shift+V, Shift+Insert | Paste |
 | Shift+PageUp/PageDown/Home/End | Scroll back |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Font size |

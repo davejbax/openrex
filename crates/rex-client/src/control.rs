@@ -489,6 +489,21 @@ impl ControlClient {
     }
 
     /// Send a raw block input event, such as a mouse or focus event.
+    /// Type `data` into a terminal block as if the user had typed it. It may
+    /// hold escape sequences, such as mouse reports. Queued before this
+    /// returns, like [`paste`](Self::paste).
+    pub fn write_terminal(
+        &self,
+        session_id: &str,
+        block_id: &str,
+        data: &str,
+    ) -> impl std::future::Future<Output = Result<(u64, Value), Error>> + Send + 'static {
+        self.request(
+            "com.superlogical.terminal.write",
+            json!({"session_id": session_id, "block_id": block_id, "args": {"data": data}}),
+        )
+    }
+
     pub async fn block_event(&self, session_id: &str, block_id: &str, ty: &str, payload: Value) -> Result<(), Error> {
         self.call(
             "block.event",

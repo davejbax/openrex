@@ -101,6 +101,8 @@ pub struct Terminal {
     raw: sys::GhosttyTerminal,
     /// Mouse selection state, made on first use.
     selection: Option<Selector>,
+    /// Mouse reporting encoder and its reusable event, made on first use.
+    mouse: Option<(sys::GhosttyMouseEncoder, sys::GhosttyMouseEvent)>,
 }
 
 /// libghostty's selection gesture and its reusable event objects.
@@ -130,7 +132,7 @@ impl Terminal {
     pub fn new(cols: u16, rows: u16) -> Result<Terminal> {
         let mut raw = ptr::null_mut();
         check(unsafe { sys::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) })?;
-        Ok(Terminal { raw, selection: None })
+        Ok(Terminal { raw, selection: None, mouse: None })
     }
 
     /// Process program output.
@@ -268,6 +270,10 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe {
+            if let Some((enc, ev)) = self.mouse.take() {
+                sys::ghostty_mouse_event_free(ev);
+                sys::ghostty_mouse_encoder_free(enc);
+            }
             if let Some(s) = self.selection.take() {
                 sys::ghostty_selection_gesture_event_free(s.press);
                 sys::ghostty_selection_gesture_event_free(s.drag);
@@ -275,6 +281,163 @@ impl Drop for Terminal {
                 sys::ghostty_selection_gesture_free(s.gesture, self.raw);
             }
             sys::ghostty_terminal_free(self.raw)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modes and mouse reporting
+// ---------------------------------------------------------------------------
+
+/// A mouse button, for reporting to a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    /// The wheel turned up (away from the user).
+    WheelUp,
+    /// The wheel turned down.
+    WheelDown,
+}
+
+/// What a mouse event did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+/// Modifier keys held during a mouse event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MouseMods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// A mouse event to report to the program.
+#[derive(Debug, Clone, Copy)]
+pub struct MouseReport {
+    pub action: MouseAction,
+    /// The button, or None for motion with no button held.
+    pub button: Option<MouseButton>,
+    pub mods: MouseMods,
+    /// The pointer in pixels from the terminal grid's top-left corner.
+    pub x: f32,
+    pub y: f32,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    /// Whether any button is held, for motion events.
+    pub any_button_pressed: bool,
+}
+
+impl Terminal {
+    /// Whether a DEC private mode (`ansi` false) or ANSI mode is set.
+    pub fn mode(&self, value: u16, ansi: bool) -> bool {
+        let mut m = sys::GhosttyTerminalModeConfig {
+            mode: (value & 0x7FFF) | ((ansi as u16) << 15),
+            value: false,
+        };
+        let ok = check(unsafe {
+            sys::ghostty_terminal_get(self.raw, sys::GHOSTTY_TERMINAL_DATA_MODE, &mut m as *mut _ as *mut c_void)
+        });
+        ok.is_ok() && m.value
+    }
+
+    /// Whether the alternate screen (full-screen programs) is showing.
+    pub fn alternate_screen(&self) -> bool {
+        self.get::<sys::GhosttyTerminalScreen>(sys::GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN)
+            .is_ok_and(|s| s == sys::GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
+    }
+
+    /// Whether the wheel should send arrow keys on the alternate screen
+    /// (DEC mode 1007, "alternate scroll").
+    pub fn alternate_scroll(&self) -> bool {
+        self.mode(1007, false)
+    }
+
+    /// Encode a mouse event the way the program asked for with its mouse
+    /// modes. Empty if the program doesn't want this event.
+    pub fn encode_mouse(&mut self, r: MouseReport) -> Result<Vec<u8>> {
+        if self.mouse.is_none() {
+            unsafe {
+                let mut enc = ptr::null_mut();
+                check(sys::ghostty_mouse_encoder_new(ptr::null(), &mut enc))?;
+                let mut ev = ptr::null_mut();
+                if let Err(e) = check(sys::ghostty_mouse_event_new(ptr::null(), &mut ev)) {
+                    sys::ghostty_mouse_encoder_free(enc);
+                    return Err(e);
+                }
+                let on = true;
+                check(sys::ghostty_mouse_encoder_set(
+                    enc,
+                    sys::GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                    &on as *const _ as *const c_void,
+                ))?;
+                self.mouse = Some((enc, ev));
+            }
+        }
+        let (enc, ev) = self.mouse.unwrap();
+        let (cols, rows) = (self.cols() as u32, self.rows() as u32);
+        let size = sys::GhosttyMouseEncoderSize {
+            size: std::mem::size_of::<sys::GhosttyMouseEncoderSize>(),
+            screen_width: cols * r.cell_width.max(1),
+            screen_height: rows * r.cell_height.max(1),
+            cell_width: r.cell_width.max(1),
+            cell_height: r.cell_height.max(1),
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        };
+        let mut mods: sys::GhosttyMods = 0;
+        if r.mods.shift {
+            mods |= sys::GHOSTTY_MODS_SHIFT as sys::GhosttyMods;
+        }
+        if r.mods.ctrl {
+            mods |= sys::GHOSTTY_MODS_CTRL as sys::GhosttyMods;
+        }
+        if r.mods.alt {
+            mods |= sys::GHOSTTY_MODS_ALT as sys::GhosttyMods;
+        }
+        unsafe {
+            check(sys::ghostty_mouse_encoder_set_from_terminal(enc, self.raw))?;
+            check(sys::ghostty_mouse_encoder_set(enc, sys::GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size as *const _ as *const c_void))?;
+            let pressed = r.any_button_pressed;
+            check(sys::ghostty_mouse_encoder_set(
+                enc,
+                sys::GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                &pressed as *const _ as *const c_void,
+            ))?;
+            check(sys::ghostty_mouse_event_set_action(
+                ev,
+                match r.action {
+                    MouseAction::Press => sys::GHOSTTY_MOUSE_ACTION_PRESS,
+                    MouseAction::Release => sys::GHOSTTY_MOUSE_ACTION_RELEASE,
+                    MouseAction::Motion => sys::GHOSTTY_MOUSE_ACTION_MOTION,
+                },
+            ))?;
+            match r.button {
+                Some(b) => check(sys::ghostty_mouse_event_set_button(
+                    ev,
+                    match b {
+                        MouseButton::Left => sys::GHOSTTY_MOUSE_BUTTON_LEFT,
+                        MouseButton::Right => sys::GHOSTTY_MOUSE_BUTTON_RIGHT,
+                        MouseButton::Middle => sys::GHOSTTY_MOUSE_BUTTON_MIDDLE,
+                        MouseButton::WheelUp => sys::GHOSTTY_MOUSE_BUTTON_FOUR,
+                        MouseButton::WheelDown => sys::GHOSTTY_MOUSE_BUTTON_FIVE,
+                    },
+                ))?,
+                None => check(sys::ghostty_mouse_event_clear_button(ev))?,
+            }
+            check(sys::ghostty_mouse_event_set_mods(ev, mods))?;
+            check(sys::ghostty_mouse_event_set_position(ev, sys::GhosttyMousePosition { x: r.x, y: r.y }))?;
+            let mut buf = [0u8; 64];
+            let mut n = 0usize;
+            check(sys::ghostty_mouse_encoder_encode(enc, ev, buf.as_mut_ptr(), buf.len(), &mut n))?;
+            Ok(buf[..n.min(buf.len())].to_vec())
         }
     }
 }
@@ -503,7 +666,7 @@ impl SnapshotDecoder {
     pub fn ready(&mut self) -> Result<Terminal> {
         let mut t = ptr::null_mut();
         check(unsafe { sys::ghostty_snapshot_decoder_ready(self.raw, &mut t) })?;
-        Ok(Terminal { raw: t, selection: None })
+        Ok(Terminal { raw: t, selection: None, mouse: None })
     }
 
     /// Restore the next history page or image into `term`, which must be the
@@ -951,6 +1114,54 @@ impl Drop for RenderState {
 
 #[cfg(test)]
 mod tests {
+    fn wheel(t: &mut Terminal, up: bool, x: f32, y: f32) -> Vec<u8> {
+        t.encode_mouse(MouseReport {
+            action: MouseAction::Press,
+            button: Some(if up { MouseButton::WheelUp } else { MouseButton::WheelDown }),
+            mods: MouseMods::default(),
+            x,
+            y,
+            cell_width: 10,
+            cell_height: 20,
+            any_button_pressed: false,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn mouse_reporting_follows_program_modes() {
+        let mut t = Terminal::new(80, 24).unwrap();
+        // No mouse mode: nothing to report; alternate scroll is on by default.
+        assert!(wheel(&mut t, true, 5.0, 5.0).is_empty());
+        assert!(!t.alternate_screen());
+        t.write(b"\x1b[?1049h");
+        assert!(t.alternate_screen());
+        assert!(t.alternate_scroll());
+        // Normal tracking with SGR format: wheel up is button 64, at cell
+        // (3, 2) counting from 1.
+        t.write(b"\x1b[?1000h\x1b[?1006h");
+        assert!(t.mouse_tracking());
+        assert_eq!(wheel(&mut t, true, 25.0, 25.0), b"\x1b[<64;3;2M");
+        assert_eq!(wheel(&mut t, false, 25.0, 25.0), b"\x1b[<65;3;2M");
+        let click = |t: &mut Terminal, action| {
+            t.encode_mouse(MouseReport {
+                action,
+                button: Some(MouseButton::Left),
+                mods: MouseMods::default(),
+                x: 0.0,
+                y: 0.0,
+                cell_width: 10,
+                cell_height: 20,
+                any_button_pressed: action == MouseAction::Press,
+            })
+            .unwrap()
+        };
+        assert_eq!(click(&mut t, MouseAction::Press), b"\x1b[<0;1;1M");
+        assert_eq!(click(&mut t, MouseAction::Release), b"\x1b[<0;1;1m");
+        t.write(b"\x1b[?1007l");
+        assert!(!t.alternate_scroll());
+    }
+
     use super::*;
 
     fn frame_of(t: &Terminal) -> Frame {

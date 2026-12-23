@@ -81,6 +81,8 @@ fn explain(connector: &Connector, e: Error) -> String {
 pub enum Command {
     Key { block_id: String, key: KeyEvent },
     Paste { block_id: String, text: String },
+    /// Bytes for the terminal's program, such as mouse reports.
+    Write { block_id: String, data: String },
     /// The UI's size for a pane, in cells and pixels per cell.
     Resize { block_id: String, cols: u16, rows: u16, cell: (u16, u16) },
     FocusBlock(String),
@@ -443,6 +445,9 @@ impl SessionController {
         match cmd {
             Command::Key { block_id, key } => log("client.key", Box::pin(client.send_key(&sid, &block_id, &key))),
             Command::Paste { block_id, text } => log("paste", Box::pin(client.paste(&sid, &block_id, &text))),
+            Command::Write { block_id, data } => {
+                log("terminal.write", Box::pin(client.write_terminal(&sid, &block_id, &data)))
+            }
             Command::Resize { block_id, cols, rows, cell } => {
                 let prev = self.sizes.insert(block_id.clone(), (cols, rows, cell));
                 if prev != Some((cols, rows, cell)) && self.streams.contains_key(&block_id) {
