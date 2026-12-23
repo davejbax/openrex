@@ -39,6 +39,8 @@ pub enum UiEvent {
     SessionEnded(String),
     /// A pane has new content.
     Redraw,
+    /// A program copied text to the clipboard (OSC 52).
+    Clipboard(String),
 }
 
 /// Delivers [`UiEvent`]s to the UI and wakes it.
@@ -191,6 +193,46 @@ impl SessionController {
         });
     }
 
+    /// A program in a terminal copied text with OSC 52. The server can't
+    /// reach the user's clipboard, so it sends the text (or, when it's too
+    /// large for the event, an ID to read it with `clipboard_read`).
+    fn clipboard_written(&self, block_id: String, payload: serde_json::Value) {
+        if let Some(text) = payload.get("text").and_then(|t| t.as_str()) {
+            (self.ui)(UiEvent::Clipboard(text.to_string()));
+            return;
+        }
+        let bytes = payload.get("bytes").and_then(|b| b.as_u64()).unwrap_or(0);
+        if bytes == 0 {
+            return;
+        }
+        let mut id = payload.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+        let (client, sid, ui) = (self.client(), self.session_id.clone(), self.ui.clone());
+        tokio::spawn(async move {
+            let mut text = String::new();
+            loop {
+                let r = client
+                    .call(
+                        "com.superlogical.terminal.clipboard_read",
+                        json!({"session_id": sid, "block_id": block_id,
+                               "args": {"id": id, "offset": text.len()}}),
+                    )
+                    .await;
+                let r = match r {
+                    Ok(r) => r,
+                    Err(e) => return tracing::warn!("reading copied text: {e}"),
+                };
+                // Read every part from the same copy.
+                id = r.get("id").and_then(|i| i.as_u64()).unwrap_or(id);
+                let data = r.get("data").and_then(|d| d.as_str()).unwrap_or("");
+                text.push_str(data);
+                if r.get("eof").and_then(|e| e.as_bool()).unwrap_or(true) || data.is_empty() {
+                    break;
+                }
+            }
+            ui(UiEvent::Clipboard(text));
+        });
+    }
+
     fn client(&self) -> ControlClient {
         self.client.lock().unwrap().clone()
     }
@@ -305,6 +347,9 @@ impl SessionController {
                     self.fetch_view();
                 }
                 SessionEvent::BlockClosed { block_id } => self.stop_stream(&block_id).await,
+                SessionEvent::BlockEvent { block_id, name, payload } if name == "clipboard_written" => {
+                    self.clipboard_written(block_id, payload)
+                }
                 _ => {}
             },
             ServerEvent::SessionDestroyed { session_id } if session_id == self.session_id => {

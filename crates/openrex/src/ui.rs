@@ -604,6 +604,11 @@ impl Ui {
                     s.status = m;
                 }
             }
+            UiEvent::Clipboard(text) => {
+                if !text.is_empty() {
+                    self.clipboard.set_text(text);
+                }
+            }
             UiEvent::SessionEnded(reason) => {
                 let server = match &self.screen {
                     Screen::Session(s) => s.server.clone(),

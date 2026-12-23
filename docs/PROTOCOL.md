@@ -119,6 +119,12 @@ The server pings every 120 s; clients should answer and may ping too.
 | `com.superlogical.terminal.resize` | `args: {columns, rows, cell_width_px, cell_height_px}` |
 | `client.key` | Key presses; the server encodes them for the terminal's modes |
 | `com.superlogical.terminal.write` | `args: {data}`: mouse reports for programs that asked for them |
+| `com.superlogical.terminal.clipboard_read` | `args: {id, offset}`: text a program copied that was too large for its `clipboard_written` event |
+
+A program that copies with OSC 52 runs on the server, so Rex sends attached
+clients a `clipboard_written` block event with the `text` (or, when it's
+too large, its `id` and `bytes`, to read in parts with `clipboard_read`),
+and the client puts it on the user's clipboard. OpenRex does.
 | `block.event` | `paste` with `{"text": "..."}` |
 | `session.new_window`, `session.new_split`, `block.close`, `session.focus_*` | Tabs and panes |
 | `data.connect` | One-time ticket for a data stream |

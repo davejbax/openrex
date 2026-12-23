@@ -26,6 +26,8 @@ It's written in Rust and also builds and runs on Linux and macOS.
 - Mouse support for programs that ask for it (vim, htop, tmux, less): the
   wheel, clicks and drags go to the program. Hold Shift to select text or
   scroll the scrollback instead.
+- Programs can copy to your clipboard (OSC 52), as Claude Code, Neovim and
+  tmux do, even though they run on the server.
 - Keys go through Rex's `client.key`, so your Rex key bindings and the
   terminal's keyboard modes (including the kitty protocol) work.
 - Tabs (the session's windows) and split layouts, as the server lays them
