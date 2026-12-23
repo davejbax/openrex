@@ -72,6 +72,7 @@ Settings are kept in the app's private storage; logs go to logcat
 | Ctrl+C (with a selection), Ctrl+Shift+C | Copy |
 | Right-click | Copy the selection, or paste if there's none (Shift+right-click in programs that use the mouse) |
 | Ctrl+V, Ctrl+Shift+V, Shift+Insert | Paste |
+| Middle-click (Linux) | Paste the last text you selected (the primary selection) |
 | Shift+PageUp/PageDown/Home/End | Scroll back |
 | Ctrl+= / Ctrl+- / Ctrl+0 | Font size |
 | Ctrl+Shift+S | Back to the session list (the session keeps running) |

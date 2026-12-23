@@ -314,6 +314,17 @@ impl ApplicationHandler<UiEvent> for App {
             }
             None => {
                 let mut ui = Ui::new(self.rt.clone(), self.sink(), Config::load(), scale);
+                #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
+                {
+                    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+                    if let Ok(h) = window.display_handle() {
+                        if let RawDisplayHandle::Wayland(w) = h.as_raw() {
+                            // SAFETY: the event loop owns the display and
+                            // outlives the app, and so the UI.
+                            unsafe { ui.use_wayland_clipboard(w.display.as_ptr()) };
+                        }
+                    }
+                }
                 if let Some(server) = self.startup.server.take() {
                     ui.connect(&server);
                 }

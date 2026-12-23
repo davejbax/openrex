@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use ghostty_vt::{MouseAction, MouseButton};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey};
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, Kind as ClipboardKind};
 use crate::config::{Config, DEFAULT_FONT_SIZE};
 use crate::controller::{Command, Connection, SessionChoice, SessionController, UiEvent, UiSink};
 use crate::draw::{self, Canvas, Rect, TerminalLook};
@@ -910,6 +910,17 @@ impl Ui {
         }
     }
 
+    /// Use a Wayland window's connection for the clipboard.
+    ///
+    /// # Safety
+    ///
+    /// `display` must be a live `wl_display` that outlives the UI.
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
+    pub unsafe fn use_wayland_clipboard(&mut self, display: *mut std::ffi::c_void) {
+        // SAFETY: as the caller promises.
+        unsafe { self.clipboard.use_wayland(display) }
+    }
+
     pub fn on_click(&mut self, x: f64, y: f64) {
         match &mut self.screen {
             Screen::Launcher(l) => {
@@ -987,8 +998,13 @@ impl Ui {
             return;
         };
         let point = select_point(&self.fonts, *inner, x, y);
-        if let Some(t) = p.lock().term.as_mut() {
+        let selected = p.lock().term.as_mut().and_then(|t| {
             let _ = t.select_release(point);
+            t.selection_text()
+        });
+        // On Linux, selecting text makes it the primary selection.
+        if let Some(text) = selected.filter(|_| Clipboard::HAS_PRIMARY) {
+            self.clipboard.set(ClipboardKind::Primary, text);
         }
     }
 
@@ -1012,7 +1028,21 @@ impl Ui {
         let Screen::Session(s) = &mut self.screen else { return };
         let action = if pressed { MouseAction::Press } else { MouseAction::Release };
         if pressed || s.reporting.as_ref().is_some_and(|(_, b)| *b == button) {
-            report_mouse(s, &self.fonts, self.mods, x, y, action, Some(button));
+            if report_mouse(s, &self.fonts, self.mods, x, y, action, Some(button)) {
+                return;
+            }
+        }
+        // On Linux, the middle button pastes the primary selection into the
+        // pane under the pointer.
+        if pressed && button == MouseButton::Middle && Clipboard::HAS_PRIMARY {
+            let Some(b) = s.pane_rects.iter().rev().find(|(_, r, _)| r.contains(x, y)).map(|(b, _, _)| b.clone())
+            else {
+                return;
+            };
+            let Some(text) = self.clipboard.get(ClipboardKind::Primary) else { return };
+            if let Some(cmd) = &s.cmd {
+                let _ = cmd.send(Command::Paste { block_id: b, text });
+            }
         }
     }
 
@@ -2021,6 +2051,8 @@ mod tests {
             menu_open: false,
             menu_rects: Vec::new(),
             pane_switch_rect: Rect::default(),
+            wheel_rest: 0.0,
+            reporting: None,
         });
         rx
     }
