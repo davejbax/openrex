@@ -35,3 +35,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = "debuginfo"
+
+# A fix for a startup race in smithay-clipboard; see the README there.
+[patch.crates-io]
+smithay-clipboard = { path = "vendor/smithay-clipboard" }

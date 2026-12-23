@@ -17,6 +17,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersKeyState, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::clipboard::Clipboard;
 use crate::config::Config;
 use crate::controller::{SessionChoice, UiEvent, UiSink};
 use crate::draw::Rect;
@@ -281,6 +282,24 @@ impl ApplicationHandler<UiEvent> for App {
         if self.surface.is_some() {
             return;
         }
+        // On Wayland, the clipboard must be set up before the window exists:
+        // it works only once its own keyboard has seen the window gain focus,
+        // and a keyboard made after that never hears about it.
+        #[allow(unused_mut)]
+        let mut clipboard: Option<Clipboard> = None;
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
+        if self.ui.is_none() {
+            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            if let Ok(h) = event_loop.display_handle() {
+                if let RawDisplayHandle::Wayland(w) = h.as_raw() {
+                    let mut c = Clipboard::default();
+                    // SAFETY: the event loop owns the display and outlives
+                    // the app, and so the UI that keeps the clipboard.
+                    unsafe { c.use_wayland(w.display.as_ptr()) };
+                    clipboard = Some(c);
+                }
+            }
+        }
         let attrs = Window::default_attributes()
             .with_title("OpenRex")
             .with_inner_size(LogicalSize::new(1100.0, 700.0))
@@ -314,16 +333,8 @@ impl ApplicationHandler<UiEvent> for App {
             }
             None => {
                 let mut ui = Ui::new(self.rt.clone(), self.sink(), Config::load(), scale);
-                #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
-                {
-                    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-                    if let Ok(h) = window.display_handle() {
-                        if let RawDisplayHandle::Wayland(w) = h.as_raw() {
-                            // SAFETY: the event loop owns the display and
-                            // outlives the app, and so the UI.
-                            unsafe { ui.use_wayland_clipboard(w.display.as_ptr()) };
-                        }
-                    }
+                if let Some(clipboard) = clipboard.take() {
+                    ui.set_clipboard(clipboard);
                 }
                 if let Some(server) = self.startup.server.take() {
                     ui.connect(&server);

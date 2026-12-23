@@ -130,7 +130,9 @@ impl Clipboard {
 
 #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
 impl Clipboard {
-    /// Use a Wayland window's connection for the clipboard.
+    /// Use a Wayland connection for the clipboard. Do this before making
+    /// the window: a clipboard set up after the window has keyboard focus
+    /// doesn't work until the window loses and regains it.
     ///
     /// # Safety
     ///

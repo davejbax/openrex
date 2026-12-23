@@ -910,15 +910,9 @@ impl Ui {
         }
     }
 
-    /// Use a Wayland window's connection for the clipboard.
-    ///
-    /// # Safety
-    ///
-    /// `display` must be a live `wl_display` that outlives the UI.
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "macos", target_os = "ios"))))]
-    pub unsafe fn use_wayland_clipboard(&mut self, display: *mut std::ffi::c_void) {
-        // SAFETY: as the caller promises.
-        unsafe { self.clipboard.use_wayland(display) }
+    /// Replace the clipboard, such as with one set up for Wayland.
+    pub fn set_clipboard(&mut self, clipboard: Clipboard) {
+        self.clipboard = clipboard;
     }
 
     pub fn on_click(&mut self, x: f64, y: f64) {
