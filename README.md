@@ -1,7 +1,12 @@
 # OpenRex
 
-An open source Windows and Android client for Rex, the
-terminal multiplexer. OpenRex connects to a Rex server, on another machine
+An open source Windows, Linux, and Android client for [Rex](https://www.superlogical.com/rex/docs/what-is-rex), the
+terminal multiplexer. This is **solely intended to be a stop-gap**
+for users already working with Rex, until the official clients
+for Windows, Linux, and Android are released: it is feature-incomplete
+and has only a fraction of the care that is being poured into the real Rex client.
+
+OpenRex connects to a Rex server, on another machine
 over SSH or on this one, lets you open an existing session or start a new
 one, and shows its terminals live. Terminal emulation is
 [libghostty-vt](https://github.com/ghostty-org/ghostty), the same engine the
