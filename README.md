@@ -7,20 +7,20 @@ for Windows, Linux, and Android are released: it is feature-incomplete
 and has only a fraction of the care that is being poured into the real Rex client.
 
 OpenRex connects to a Rex server, on another machine
-over SSH or on this one, lets you open an existing session or start a new
+over SSH or locally, lets you open an existing session or start a new
 one, and shows its terminals live. Terminal emulation is
 [libghostty-vt](https://github.com/ghostty-org/ghostty), the same engine the
 Rex server uses, so OpenRex restores each terminal from the server's Ghostty
 snapshot exactly.
 
-It's written in Rust and also builds and runs on Linux and macOS.
+It's written in Rust and also builds and runs on macOS.
 
 ![OpenRex showing a Rex session](docs/screenshot.png)
 
 ## Features
 
 - Connect over SSH (`ssh://user@host`, a host, or an `~/.ssh/config`
-  alias) using Windows' built-in OpenSSH client, your keys, and your agent;
+  alias) using your system's OpenSSH client, your keys, and your agent;
   over TCP or TLS (`host:7297`, `https://box.tailnet.ts.net:7297`), such as
   a server behind Tailscale Serve; or to a local server (named pipe or Unix
   socket).
@@ -100,7 +100,7 @@ As with `rex --server`, an address with a port always means a network
 address, never SSH (for SSH on another port, write `ssh://host:2222`).
 OpenRex tries TLS first and uses plain HTTP only if the server doesn't speak
 TLS. `https://host[:port]` insists on TLS and `http://host:port` never uses
-it. TLS trusts the Windows certificate store, and a certificate problem is
+it. TLS trusts the system certificate store, and a certificate problem is
 an error, never a reason to drop to plain HTTP.
 
 The server side decides who gets in:
@@ -110,7 +110,7 @@ The server side decides who gets in:
   documentation for setting up Serve. Serve's HTTPS certificate is for the
   machine's full `*.ts.net` name, so connect with that name.
 - **Tailscale listener:** `--extra-listen tailnet://:7297`, or `--tailscale`
-  for Rex's own tailnet node. Your Windows machine needs Tailscale signed in
+  for Rex's own tailnet node. Your machine needs Tailscale signed in
   as a user the server admits.
 - **Plain TCP:** `--extra-listen http://ADDR:7297 --allow-anonymous`. Anyone
   who can connect gets full access, so only use it on a network you trust.
@@ -167,7 +167,7 @@ cargo zigbuild --release --target x86_64-pc-windows-gnu
 # -> target/x86_64-pc-windows-gnu/release/openrex.exe (self-contained)
 ```
 
-### For the machine you're on
+### Natively on Linux or macOS
 
 ```sh
 scripts/build-libghostty.sh
@@ -198,7 +198,7 @@ alias, see `android/app/build.gradle.kts`) points at your own.
 
 `openrex SERVER --session S --screenshot out.png --type 'ls\n'` connects
 without a window, types, saves a screenshot, and prints each terminal's
-text. It's how the UI is tested on machines without a display.
+text. Useful for testing the UI without a display.
 
 ## Layout
 
@@ -212,14 +212,6 @@ text. It's how the UI is tested on machines without a display.
 | `android/` | The Gradle project that packages the APK |
 
 `docs/PROTOCOL.md` explains how Rex clients and servers talk.
-
-### Why Cargo and not Bazel
-
-Cargo already builds incrementally and caches per crate, the project is a
-small Rust workspace, and the one non-Rust dependency (libghostty-vt) has to
-be built by Zig's own build system anyway. Bazel (with rules_rust and a Zig
-toolchain) would add a lot of setup for little gain at this size. It would
-start paying off with remote caching across a team or many more languages.
 
 ## License
 
